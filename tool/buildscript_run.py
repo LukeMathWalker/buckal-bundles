@@ -255,6 +255,11 @@ def main() -> None:  # noqa: C901
     # meaning an existing OS-level NUM_JOBS overrides cargo_buildscript.bzl config.
     env.setdefault("NUM_JOBS", str(available_parallelism()))
 
+    for tool_var in ["AR", "CC", "CXX", "LD"]:
+        tool = env.get(tool_var)
+        if tool and not os.path.isabs(tool):
+            env[tool_var] = os.path.abspath(cwd / tool)
+
     target = env.get("TARGET")
     if target is None:
         assert args.rustc_host_tuple, "TARGET env is missing"

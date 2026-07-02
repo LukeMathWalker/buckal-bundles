@@ -33,11 +33,7 @@ load("@prelude//os_lookup:defs.bzl", "Os", "OsLookup", "ScriptLanguage")
 load("@prelude//rust:rust_toolchain.bzl", "RustToolchainInfo")
 load("@prelude//rust:targets.bzl", "targets")
 load("@prelude//rust/tools:attrs.bzl", "RustInternalToolsInfo")
-load(
-    "@prelude//rust/tools:buildscript_platform.bzl",
-    "buildscript_platform_constraints",
-    "transition_alias",
-)
+load("@prelude//rust/buildscript:buildscript_platform.bzl", "transition_alias")
 load("@prelude//utils:cmd_script.bzl", "cmd_script")
 load("@prelude//utils:selects.bzl", "selects")
 load("@prelude//rust:build.bzl", "dependency_args")
@@ -107,7 +103,7 @@ def _make_rustc_shim(ctx: AnalysisContext, cwd: Artifact) -> cmd_args:
 
     return cmd_args(shim, relative_to = cwd)
 
-def _make_cc_shim(ctx: AnalysisContext, name: str, cmd: cmd_args) -> cmd_args:
+def _make_cc_shim(ctx: AnalysisContext, name: str, cmd: cmd_args, cwd: Artifact) -> cmd_args:
     """
     Wrap cmd, which can contain relative paths to executables and various
     resources, in a script that can be invoked from any directory.
@@ -171,7 +167,7 @@ def _make_cc_shim(ctx: AnalysisContext, name: str, cmd: cmd_args) -> cmd_args:
                 # Change directory to the script's location in buck-out, then up
                 # to the repo root.
                 'cd -- "$(dirname -- "$(realpath "${BASH_SOURCE[0]}")")"',
-                cmd_args(ctx.label.project_root, relative_to = script, parent = 1, format = "cd {}"),
+                cmd_args(ctx.label.project_root, relative_to = (script, 1), format = "cd {}"),
                 # Run from_any_dir.py.
                 cmd_args(
                     cmd_args(
@@ -206,7 +202,7 @@ def _make_cc_shim(ctx: AnalysisContext, name: str, cmd: cmd_args) -> cmd_args:
                 ] if name == "__ld_shim" else [],
                 "set cc_original_dir=%CD%",
                 'cd /d "%~dp0"',
-                cmd_args(ctx.label.project_root, relative_to = script, parent = 1, format = "cd {}"),
+                cmd_args(ctx.label.project_root, relative_to = (script, 1), format = "cd {}"),
                 cmd_args(
                     cmd_args(
                         cmd_args(internal_tools_info.from_any_dir, quote = "shell"),
@@ -223,7 +219,7 @@ def _make_cc_shim(ctx: AnalysisContext, name: str, cmd: cmd_args) -> cmd_args:
     else:
         fail(language)
 
-    return cmd_args(wrapper, hidden = [internal_tools_info.from_any_dir, cmd])
+    return cmd_args(wrapper, relative_to = cwd, hidden = [internal_tools_info.from_any_dir, cmd])
 
 def _cargo_buildscript_impl(ctx: AnalysisContext) -> list[Provider]:
     cxx_toolchain_info = ctx.attrs._cxx_toolchain[CxxToolchainInfo]
@@ -317,6 +313,7 @@ def _cargo_buildscript_impl(ctx: AnalysisContext) -> list[Provider]:
     env["LD"] = _make_cc_shim(
         ctx = ctx,
         name = "__ld_shim",
+        cwd = cwd,
         cmd = cmd_args(
             cxx_toolchain_info.linker_info.linker,
             cxx_toolchain_info.linker_info.linker_flags or [],
@@ -324,12 +321,14 @@ def _cargo_buildscript_impl(ctx: AnalysisContext) -> list[Provider]:
             sanitizer_flags,
         ),
     )
+    ld_path_arg = [] if ctx.attrs._exec_os_type[OsLookup].os == Os("macos") else [cmd_args(env["LD"], format = "--ld-path={}")]
     env["CC"] = _make_cc_shim(
         ctx = ctx,
         name = "__cc_shim",
+        cwd = cwd,
         cmd = cmd_args(
             cxx_toolchain_info.c_compiler_info.compiler,
-            cmd_args(env["LD"], format = "--ld-path={}"),
+            ld_path_arg,
             cxx_toolchain_info.c_compiler_info.preprocessor_flags,
             cxx_toolchain_info.c_compiler_info.compiler_flags,
             deps_preprocessor_flags,
@@ -342,9 +341,10 @@ def _cargo_buildscript_impl(ctx: AnalysisContext) -> list[Provider]:
     env["CXX"] = _make_cc_shim(
         ctx = ctx,
         name = "__cxx_shim",
+        cwd = cwd,
         cmd = cmd_args(
             cxx_toolchain_info.cxx_compiler_info.compiler,
-            cmd_args(env["LD"], format = "--ld-path={}"),
+            ld_path_arg,
             cxx_toolchain_info.cxx_compiler_info.preprocessor_flags,
             cxx_toolchain_info.cxx_compiler_info.compiler_flags,
             deps_preprocessor_flags,
@@ -357,6 +357,7 @@ def _cargo_buildscript_impl(ctx: AnalysisContext) -> list[Provider]:
     env["AR"] = _make_cc_shim(
         ctx = ctx,
         name = "__ar_shim",
+        cwd = cwd,
         cmd = cmd_args(cxx_toolchain_info.linker_info.archiver),
     )
 
@@ -450,17 +451,11 @@ def buildscript_run(
         else:
             return "{}-{}".format(name, plat)
 
-    if not rule_exists("buildscript_for_platform="):
-        buildscript_platform_constraints(
-            name = "buildscript_for_platform=",
-            reindeer_platforms = get_reindeer_platform_names(),
-        )
-
-    for plat in get_reindeer_platform_names():
+    for i, plat in enumerate(get_reindeer_platform_names()):
         transition_alias(
             name = platform_buildscript_build_name(plat),
             actual = buildscript_rule,
-            incoming_transition = ":buildscript_for_platform=[{}]".format(plat),
+            incoming_transition = "prelude//rust/buildscript:buildscript_platform_transition[{}]".format(i),
             target_compatible_with = buildscript_compatible_with,
             visibility = [],
         )
